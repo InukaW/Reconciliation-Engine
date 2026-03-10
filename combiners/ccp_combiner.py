@@ -17,16 +17,18 @@ logger = logging.getLogger(__name__)
 class CCPCombiner:
     """Combines CCP Security Whitelist with CCP Market Rules"""
     
-    def __init__(self, ccp_security_df, ccp_rules_df):
+    def __init__(self, ccp_security_df, ccp_rules_df, ccp_exception_rules_df=None):
         """
         Initialize CCP combiner
         
         Args:
             ccp_security_df: CCP Security Whitelist dataframe (normalized columns)
             ccp_rules_df: CCP Market Rules dataframe (normalized columns)
+            ccp_exception_rules_df: CCP Exception Rules dataframe (optional, normalized columns)
         """
         self.ccp_sec = ccp_security_df.copy()
         self.ccp_rules = ccp_rules_df.copy()
+        self.ccp_exception_rules = ccp_exception_rules_df.copy() if ccp_exception_rules_df is not None else None
         self.ccp_combined = None
         self.ccp_symbol_col = None
         self.ccp_duplicates = pd.DataFrame()  # Stores detected duplicates before removal
@@ -42,6 +44,8 @@ class CCPCombiner:
         self._detect_and_remove_duplicates()
         self._normalize_segment_values()
         self._merge_datasets()
+        if self.ccp_exception_rules is not None:
+            self._apply_exception_rules()
         return self
     
     def _detect_and_remove_duplicates(self):
@@ -239,14 +243,15 @@ class CCPCombiner:
         
         MIC_CODE priority logic:
         - mic_code="ALL": rule applies to ALL securities in that exchange+segment
-        - mic_code=<symbol>: rule applies ONLY to that symbol and overrides the
-          "ALL" rule for that specific security.
+        - mic_code=<specific MIC> (e.g. "XPAR"): rule applies ONLY to securities
+          whose mic_code in the Security Whitelist matches that value.  This
+          overrides the base "ALL" rule for those specific securities.
         
         Steps:
-        1. Split Market Rules into "ALL" rules and symbol-specific rules
+        1. Split Market Rules into "ALL" rules and MIC-code-specific rules
         2. Merge ALL rules on ['exchange', 'segment'] (base rules for everyone)
-        3. For symbol-specific rules, find matching securities by symbol+exchange+segment
-           and override the base rule values
+        3. For MIC-code-specific rules, find securities whose Security-Whitelist
+           mic_code matches and override the base ALL-rule values
         4. Fallback for EXCEPTION_INCLUSION rows without rules
         
         Falls back to exchange-only merge if segment column is not available.
@@ -293,9 +298,9 @@ class CCPCombiner:
         )
         logger.info(f"After ALL-rules merge: {self.ccp_combined.shape}")
         
-        # --- Step 3: Override with symbol-specific rules ---
+        # --- Step 3: Override with MIC-code-specific rules ---
         if has_mic_code and len(symbol_rules) > 0:
-            self._apply_symbol_specific_rules(symbol_rules, merge_keys)
+            self._apply_mic_code_specific_rules(symbol_rules, merge_keys)
         
         # --- Step 4: Fallback for EXCEPTION_INCLUSION ---
         if has_segment:
@@ -304,31 +309,49 @@ class CCPCombiner:
         # --- Log merge results ---
         self._log_merge_diagnostics(all_rules, merge_keys)
     
-    def _apply_symbol_specific_rules(self, symbol_rules, merge_keys):
+    def _apply_mic_code_specific_rules(self, mic_code_rules, merge_keys):
         """
-        Apply symbol-specific Market Rules (mic_code != 'ALL').
+        Apply MIC-code-specific Market Rules (mic_code != 'ALL').
         
-        For each symbol-specific rule, find matching securities by
-        symbol + exchange + segment and overwrite the base ALL-rule values.
-        The mic_code field contains the symbol name for symbol-specific rules.
+        When mic_code is a specific value (e.g. 'XPAR'), the rule applies ONLY
+        to securities whose mic_code in the CCP Security Whitelist matches that
+        value (and whose exchange+segment also match).  This overrides the base
+        "ALL" rule values for those securities.
+        
+        After the merge, the Security-side mic_code lives in 'mic_code_x' and
+        the Rules-side mic_code lives in 'mic_code_y'.
         
         Args:
-            symbol_rules: DataFrame of Market Rules where mic_code is a symbol name
-            merge_keys: List of merge key column names (['exchange', 'segment'] or ['exchange'])
+            mic_code_rules: DataFrame of Market Rules where mic_code is a
+                            specific MIC code (not 'ALL')
+            merge_keys: List of merge key column names
+                        (['exchange', 'segment'] or ['exchange'])
         """
-        logger.info(f"Applying {len(symbol_rules)} symbol-specific rules...")
+        logger.info(f"Applying {len(mic_code_rules)} MIC-code-specific rules...")
         
-        # Identify rule-value columns (everything that came from Market Rules, 
+        # Identify rule-value columns (everything that came from Market Rules,
         # excluding merge keys and mic_code itself)
         sec_non_key_cols = set(self.ccp_sec.columns) - set(merge_keys)
         
+        # Determine which column in the combined df holds the Security-side
+        # mic_code (it gets the _x suffix when the Rules also have mic_code)
+        sec_mic_col = None
+        for candidate in ['mic_code_x', 'mic_code']:
+            if candidate in self.ccp_combined.columns:
+                sec_mic_col = candidate
+                break
+        
+        if sec_mic_col is None:
+            logger.warning("Cannot find security mic_code column in combined data – skipping MIC-code rules")
+            return
+        
         overridden_count = 0
-        for _, rule_row in symbol_rules.iterrows():
-            target_symbol = str(rule_row['mic_code']).strip().upper()
+        for _, rule_row in mic_code_rules.iterrows():
+            target_mic = str(rule_row['mic_code']).strip().upper()
             
-            # Build match mask: symbol matches mic_code AND exchange+segment match
-            symbol_col_upper = self.ccp_combined[self.ccp_symbol_col].astype(str).str.strip().str.upper()
-            match_mask = symbol_col_upper == target_symbol
+            # Build match mask: security mic_code matches AND exchange+segment match
+            mic_upper = self.ccp_combined[sec_mic_col].astype(str).str.strip().str.upper()
+            match_mask = mic_upper == target_mic
             
             for key in merge_keys:
                 match_mask = match_mask & (self.ccp_combined[key] == rule_row[key])
@@ -336,14 +359,14 @@ class CCPCombiner:
             matched_count = match_mask.sum()
             if matched_count == 0:
                 logger.warning(
-                    f"Symbol-specific rule for '{target_symbol}' "
+                    f"MIC-code rule for '{target_mic}' "
                     f"({', '.join(f'{k}={rule_row[k]}' for k in merge_keys)}) "
                     f"matched 0 securities"
                 )
                 continue
             
             # Override rule columns for matched securities
-            for rule_col in symbol_rules.columns:
+            for rule_col in mic_code_rules.columns:
                 if rule_col in merge_keys or rule_col == 'mic_code':
                     continue
                 # Determine target column name (may have _y suffix if shared)
@@ -354,29 +377,20 @@ class CCPCombiner:
                 if target_col in self.ccp_combined.columns:
                     self.ccp_combined.loc[match_mask, target_col] = rule_row[rule_col]
             
-            # Also override mic_code column in combined df so it shows the
-            # symbol-specific value instead of "ALL"
-            mic_code_col = 'mic_code'
-            if mic_code_col not in self.ccp_combined.columns:
-                # mic_code may have been suffixed during merge
-                for suffix in ['_x', '_y']:
-                    if f'mic_code{suffix}' in self.ccp_combined.columns:
-                        mic_code_col = f'mic_code{suffix}'
-                        break
-            # Update the rules-side mic_code (or the only one)
+            # Update the rules-side mic_code so it reflects the specific value
             if 'mic_code_y' in self.ccp_combined.columns:
-                self.ccp_combined.loc[match_mask, 'mic_code_y'] = target_symbol
+                self.ccp_combined.loc[match_mask, 'mic_code_y'] = target_mic
             elif 'mic_code' in self.ccp_combined.columns:
-                self.ccp_combined.loc[match_mask, 'mic_code'] = target_symbol
+                self.ccp_combined.loc[match_mask, 'mic_code'] = target_mic
             
             overridden_count += matched_count
             logger.info(
-                f"  Symbol rule '{target_symbol}' "
+                f"  MIC-code rule '{target_mic}' "
                 f"({', '.join(f'{k}={rule_row[k]}' for k in merge_keys)}): "
                 f"overrode {matched_count} securities"
             )
         
-        logger.info(f"Symbol-specific rules: {overridden_count} total securities overridden")
+        logger.info(f"MIC-code-specific rules: {overridden_count} total securities overridden")
 
     def _log_merge_diagnostics(self, rules_df, merge_keys):
         """Log merge result diagnostics and unmatched rows."""
@@ -494,6 +508,99 @@ class CCPCombiner:
         logger.info(
             f"Fallback complete: {reclassified}/{exc_count} EXCEPTION_INCLUSION "
             f"securities got rules from their actual segment"
+        )
+
+    def _apply_exception_rules(self):
+        """
+        Apply CCP Exception Rules to override Market Rules for specific symbols.
+        
+        CCP_Exception_Rules contains per-symbol rule overrides. For each row in
+        the exception file, find the matching symbol+exchange in the combined
+        data and override the rule columns with the exception values.
+        
+        The exception file columns map to the Market Rules columns (same names).
+        """
+        exc_rules = self.ccp_exception_rules
+        
+        if exc_rules is None or len(exc_rules) == 0:
+            logger.info("No CCP Exception Rules to apply")
+            return
+        
+        logger.info(f"Applying {len(exc_rules)} CCP Exception Rules...")
+        
+        # Normalize exception rules key columns
+        if 'exchange' in exc_rules.columns:
+            exc_rules['exchange'] = exc_rules['exchange'].astype(str).str.strip().str.upper()
+        if 'symbol' in exc_rules.columns:
+            exc_rules['symbol'] = exc_rules['symbol'].astype(str).str.strip().str.upper()
+        if 'segment' in exc_rules.columns:
+            mask = exc_rules['segment'].notna()
+            exc_rules.loc[mask, 'segment'] = (
+                exc_rules.loc[mask, 'segment']
+                .astype(str).str.strip().str.upper().str.replace(' ', '_')
+            )
+        
+        # Identify which columns are rule-value columns in exception (skip key cols)
+        key_cols = {'symbol', 'exchange', 'mic_code', 'segment'}
+        rule_cols = [c for c in exc_rules.columns if c not in key_cols]
+        
+        # Identify security-side columns (from original CCP Security Whitelist)
+        sec_cols = set(self.ccp_sec.columns)
+        
+        overridden_count = 0
+        not_found_count = 0
+        
+        for _, exc_row in exc_rules.iterrows():
+            target_symbol = str(exc_row.get('symbol', '')).strip().upper()
+            target_exchange = str(exc_row.get('exchange', '')).strip().upper()
+            
+            if not target_symbol or not target_exchange:
+                logger.warning(f"Exception rule missing symbol or exchange, skipping: {exc_row.to_dict()}")
+                continue
+            
+            # Build match mask: symbol + exchange
+            sym_upper = self.ccp_combined[self.ccp_symbol_col].astype(str).str.strip().str.upper()
+            exch_upper = self.ccp_combined['exchange'].astype(str).str.strip().str.upper()
+            match_mask = (sym_upper == target_symbol) & (exch_upper == target_exchange)
+            
+            matched_count = match_mask.sum()
+            if matched_count == 0:
+                not_found_count += 1
+                logger.warning(
+                    f"Exception rule for '{target_symbol}|{target_exchange}' "
+                    f"matched 0 securities in combined data"
+                )
+                continue
+            
+            # Override rule columns for matched securities
+            for rule_col in rule_cols:
+                exc_value = exc_row[rule_col]
+                # Skip NaN values - don't override with empty
+                if pd.isna(exc_value):
+                    continue
+                
+                # Determine the target column name in combined df
+                # Rule columns may have _y suffix if they shared names with security cols
+                if rule_col in sec_cols:
+                    target_col = f"{rule_col}_y"
+                else:
+                    target_col = rule_col
+                
+                if target_col in self.ccp_combined.columns:
+                    self.ccp_combined.loc[match_mask, target_col] = exc_value
+                elif rule_col in self.ccp_combined.columns:
+                    # Fallback: try without suffix
+                    self.ccp_combined.loc[match_mask, rule_col] = exc_value
+            
+            overridden_count += matched_count
+            logger.info(
+                f"  Exception rule '{target_symbol}|{target_exchange}': "
+                f"overrode {matched_count} securities"
+            )
+        
+        logger.info(
+            f"CCP Exception Rules applied: {overridden_count} securities overridden, "
+            f"{not_found_count} rules had no matching securities"
         )
 
     def get_combined(self):

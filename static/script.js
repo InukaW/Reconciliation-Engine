@@ -280,7 +280,9 @@ function updateChecklist(filename, valid) {
     const checkboxMap = {
         'CCP_Security_Whitelist.xlsx': 'check1',
         'CCP_Market_Rules.xlsx': 'check2',
-        'AT_Whitelist.xlsx': 'check3'
+        'AT_Whitelist.xlsx': 'check3',
+        'DBeaver_Results.xlsx': 'check4',
+        'CCP_Exception_Rules.xlsx': 'check5'
     };
     
     if (checkboxMap[filename]) {
@@ -867,6 +869,8 @@ async function resetSession() {
             document.getElementById('check1').checked = false;
             document.getElementById('check2').checked = false;
             document.getElementById('check3').checked = false;
+            document.getElementById('check4').checked = false;
+            document.getElementById('check5').checked = false;
             
             // Hide duplicates sections
             const dupSection = document.getElementById('ccpDuplicatesSection');

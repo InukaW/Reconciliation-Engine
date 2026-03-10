@@ -251,8 +251,44 @@ def validate_uploaded_files(file_paths):
             }
             logger.warning(f"Required file not found: {required_file}")
     
-
+    # Validate optional files if present
+    optional_files = {
+        'CCP_Exception_Rules.xlsx': ['symbol', 'exchange']
+    }
     
+    for opt_file, opt_cols in optional_files.items():
+        opt_file_lower = opt_file.lower()
+        for uploaded_file, filepath in file_paths.items():
+            if uploaded_file.lower() == opt_file_lower:
+                try:
+                    df = pd.read_excel(filepath)
+                    df.columns = (
+                        df.columns.astype(str)
+                        .str.strip()
+                        .str.replace(r"\s+", "_", regex=True)
+                        .str.replace(r"__+", "_", regex=True)
+                        .str.lower()
+                    )
+                    missing_cols = [col for col in opt_cols if col not in df.columns]
+                    if missing_cols:
+                        validation_results['warnings'].append(
+                            f"Optional file '{opt_file}' is missing columns: {', '.join(missing_cols)}"
+                        )
+                    validation_results['files_status'][opt_file] = {
+                        'status': 'valid',
+                        'rows': len(df),
+                        'columns': len(df.columns)
+                    }
+                    logger.info(f"Validated optional {opt_file}: {len(df)} rows, {len(df.columns)} columns")
+                except Exception as e:
+                    validation_results['warnings'].append(
+                        f"Error reading optional file '{opt_file}': {str(e)}"
+                    )
+                    validation_results['files_status'][opt_file] = {
+                        'status': 'error',
+                        'error': str(e)
+                    }
+                break
 
     
     return validation_results

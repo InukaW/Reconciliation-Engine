@@ -55,6 +55,7 @@ class ComparisonEngine:
         self.file_paths = file_paths
         self.ccp_sec = None
         self.ccp_rules = None
+        self.ccp_exception_rules = None
         self.at = None
         self.dbeaver = None
         self.mapping = None
@@ -146,6 +147,9 @@ class ComparisonEngine:
                 elif 'at_whitelist' in fname_lower or 'at' in fname_lower and 'whitelist' in fname_lower:
                     self.at = pd.read_excel(filepath)
                     logger.debug(f"Loaded AT whitelist from {filename}")
+                elif 'ccp_exception' in fname_lower or 'ccp_exception_rules' in fname_lower:
+                    self.ccp_exception_rules = pd.read_excel(filepath)
+                    logger.debug(f"Loaded CCP Exception Rules from {filename}")
                 elif 'dbeaver' in fname_lower or 'dbeaver_results' in fname_lower:
                     self.dbeaver = pd.read_excel(filepath)
                     logger.debug(f"Loaded DBeaver Results from {filename}")
@@ -154,6 +158,11 @@ class ComparisonEngine:
             if self.ccp_sec is None or self.ccp_rules is None or self.at is None or self.dbeaver is None:
                 logger.error(f"Loaded status - ccp_sec: {self.ccp_sec is not None}, ccp_rules: {self.ccp_rules is not None}, at: {self.at is not None}, dbeaver: {self.dbeaver is not None}")
                 raise ValidationError("Not all required files were found or loaded")
+            
+            if self.ccp_exception_rules is not None:
+                logger.info(f"CCP Exception Rules loaded: {len(self.ccp_exception_rules)} rows")
+            else:
+                logger.info("No CCP Exception Rules file provided (optional)")
             
             logger.info("Files loaded successfully")
         
@@ -167,7 +176,7 @@ class ComparisonEngine:
     
     def _normalize_columns(self):
         """Normalize column names across all dataframes"""
-        for df in [self.ccp_sec, self.ccp_rules, self.at, self.dbeaver]:
+        for df in [self.ccp_sec, self.ccp_rules, self.ccp_exception_rules, self.at, self.dbeaver]:
             if df is not None:
                 df.columns = (
                     df.columns.astype(str)
@@ -319,7 +328,7 @@ class ComparisonEngine:
         
         This keeps CCP-specific logic isolated and testable
         """
-        combiner = CCPCombiner(self.ccp_sec, self.ccp_rules)
+        combiner = CCPCombiner(self.ccp_sec, self.ccp_rules, self.ccp_exception_rules)
         combiner.combine()
         self.ccp_combined = combiner.get_combined()
         self.ccp_duplicates = combiner.get_duplicates()
