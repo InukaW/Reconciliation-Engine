@@ -330,6 +330,7 @@ def run_comparison():
             'requirement_2': results['requirement_2'],
             'requirement_2_pivot': results.get('requirement_2_pivot'),
             'requirement_3': results['requirement_3'],
+            'requirement_3_detailed': results.get('requirement_3_detailed', pd.DataFrame()),
             'requirement_3_pivot': results.get('requirement_3_pivot'),
             'statistics': results['statistics'],
             'ccp_combined': engine.ccp_combined_raw.copy(),
@@ -787,7 +788,45 @@ def download_results(requirement):
                                 pass
                         ws_diff.column_dimensions[column_letter].width = max_length + 2
                 
-                # Sheet 3: AT (with at_ prefixed columns)
+                # Sheet 3: Field-level Mismatches (symbol, exchange, field_name, at_value, ccp_value)
+                detailed_mismatches = results.get('requirement_3_detailed', pd.DataFrame())
+                logger.info(f"=== SHEET 3 DEBUG ===")
+                logger.info(f"Type of detailed_mismatches: {type(detailed_mismatches).__name__}")
+                logger.info(f"Is DataFrame: {isinstance(detailed_mismatches, pd.DataFrame)}")
+                if isinstance(detailed_mismatches, pd.DataFrame):
+                    logger.info(f"DataFrame shape: {detailed_mismatches.shape}")
+                    logger.info(f"DataFrame empty: {detailed_mismatches.empty}")
+                    logger.info(f"DataFrame columns: {list(detailed_mismatches.columns)}")
+                    logger.info(f"DataFrame dtypes:\n{detailed_mismatches.dtypes}")
+                    if not detailed_mismatches.empty:
+                        logger.info(f"First few rows:\n{detailed_mismatches.head()}")
+                
+                logger.info(f"Condition check - is not None: {detailed_mismatches is not None}")
+                logger.info(f"Condition check - not empty: {not detailed_mismatches.empty}")
+                
+                if detailed_mismatches is not None and not detailed_mismatches.empty:
+                    logger.info("Entering Sheet 3 write block...")
+                    try:
+                        detail_cols = ['symbol', 'exchange', 'field_name', 'at_value', 'ccp_value']
+                        logger.info(f"Looking for columns: {detail_cols}")
+                        available_detail = [c for c in detail_cols if c in detailed_mismatches.columns]
+                        logger.info(f"Found columns: {available_detail}")
+                        
+                        if available_detail:
+                            logger.info(f"Writing {len(available_detail)} columns to sheet...")
+                            df_detail = detailed_mismatches[available_detail].copy()
+                            logger.info(f"df_detail shape: {df_detail.shape}")
+                            df_detail.to_excel(writer, sheet_name='Field Mismatches Detail', index=False)
+                            sheets_written = True
+                            logger.info("✓ Field Mismatches Detail sheet written successfully!")
+                        else:
+                            logger.warning(f"✗ NO MATCHING COLUMNS FOUND! DataFrame has: {list(detailed_mismatches.columns)}, looking for: {detail_cols}")
+                    except Exception as e:
+                        logger.error(f"✗ Exception in Sheet 3 write block: {str(e)}", exc_info=True)
+                else:
+                    logger.info("✗ Skipping Sheet 3 - condition check failed")
+                
+                # Sheet 4: AT (with at_ prefixed columns)
                 at_cols = [c for c in df.columns if c.startswith('at_')]
                 base_cols = [c for c in df.columns if c in ['symbol', 'exchange']]
                 if at_cols or base_cols:
@@ -807,7 +846,7 @@ def download_results(requirement):
                                 pass
                         ws_at.column_dimensions[column_letter].width = max_length + 2
                 
-                # Sheet 4: CCP (with ccp_ prefixed columns)
+                # Sheet 5: CCP (with ccp_ prefixed columns)
                 ccp_cols = [c for c in df.columns if c.startswith('ccp_')]
                 if ccp_cols or base_cols:
                     df_ccp = df[base_cols + ccp_cols].copy()
@@ -1761,7 +1800,36 @@ def download_zip():
                                         pass
                                 ws_diff.column_dimensions[column_letter].width = max_length + 2
                         
-                        # Sheet 3: AT (with at_ prefixed columns)
+                        # Sheet 3: Field-level Mismatches (symbol, exchange, field_name, at_value, ccp_value)
+                        detailed_mismatches = results.get('requirement_3_detailed', pd.DataFrame())
+                        logger.info(f"=== SHEET 3 DEBUG (CACHED) ===")
+                        logger.info(f"Type of detailed_mismatches (cached): {type(detailed_mismatches).__name__}")
+                        logger.info(f"Is DataFrame (cached): {isinstance(detailed_mismatches, pd.DataFrame)}")
+                        if isinstance(detailed_mismatches, pd.DataFrame):
+                            logger.info(f"DataFrame shape (cached): {detailed_mismatches.shape}")
+                            logger.info(f"DataFrame empty (cached): {detailed_mismatches.empty}")
+                            logger.info(f"DataFrame columns (cached): {list(detailed_mismatches.columns)}")
+                        
+                        if detailed_mismatches is not None and not detailed_mismatches.empty:
+                            logger.info("Entering Sheet 3 write block (cached)...")
+                            try:
+                                logger.info(f"Writing Field Mismatches Detail sheet (cached) with {len(detailed_mismatches)} rows")
+                                detail_cols = ['symbol', 'exchange', 'field_name', 'at_value', 'ccp_value']
+                                available_detail = [c for c in detail_cols if c in detailed_mismatches.columns]
+                                logger.info(f"Found columns (cached): {available_detail}")
+                                if available_detail:
+                                    df_detail = detailed_mismatches[available_detail].copy()
+                                    df_detail.to_excel(writer, sheet_name='Field Mismatches Detail', index=False)
+                                    sheets_written = True
+                                    logger.info("✓ Field Mismatches Detail sheet written successfully (cached)!")
+                                else:
+                                    logger.warning(f"✗ NO MATCHING COLUMNS FOUND (cached)! DataFrame has: {list(detailed_mismatches.columns)}")
+                            except Exception as e:
+                                logger.error(f"✗ Exception in Sheet 3 write block (cached): {str(e)}", exc_info=True)
+                        else:
+                            logger.info("✗ Skipping Sheet 3 (cached) - condition check failed")
+                        
+                        # Sheet 4: AT (with at_ prefixed columns)
                         at_cols = [c for c in df.columns if c.startswith('at_')]
                         base_cols = [c for c in df.columns if c in ['symbol', 'exchange']]
                         if at_cols or base_cols:
@@ -1781,7 +1849,7 @@ def download_zip():
                                         pass
                                 ws_at.column_dimensions[column_letter].width = max_length + 2
                         
-                        # Sheet 4: CCP (with ccp_ prefixed columns)
+                        # Sheet 5: CCP (with ccp_ prefixed columns)
                         ccp_cols = [c for c in df.columns if c.startswith('ccp_')]
                         if ccp_cols or base_cols:
                             df_ccp = df[base_cols + ccp_cols].copy()

@@ -67,7 +67,7 @@ class RequirementsAnalyzer:
         
         # Requirement 3: Configuration mismatches
         logger.info("Analyzing Requirement 3: Configuration mismatches...")
-        requirement_3, requirement_3_pivot = self._analyze_requirement_3(ccp_keys, at_keys)
+        requirement_3, requirement_3_detailed, requirement_3_pivot = self._analyze_requirement_3(ccp_keys, at_keys)
         
         # Generate segment-wise summary for Requirement 1
         requirement_1_pivot = self._generate_requirement_1_summary(requirement_1)
@@ -80,6 +80,7 @@ class RequirementsAnalyzer:
             'requirement_2': requirement_2,
             'requirement_2_pivot': requirement_2_pivot,
             'requirement_3': requirement_3,
+            'requirement_3_detailed': requirement_3_detailed,
             'requirement_3_pivot': requirement_3_pivot,
             'ccp_keys': ccp_keys,
             'at_keys': at_keys
@@ -216,27 +217,53 @@ class RequirementsAnalyzer:
         logger.info(f"Excluded keys (different securities with same symbol+exchange): {len(excluded_keys)}")
         
         # Compare each common record
+        requirement_3_list = []
+        detailed_mismatches_list = []  # Collect detailed mismatches for new sheet
+        
         for key in truly_common_keys:
             ccp_row = ccp_by_key[key]
             at_row = at_by_key[key]
             
-            mismatched_field_names = self._find_mismatches(
+            mismatched_pairs = self._find_mismatches(
                 ccp_row, at_row, mapped_cols, at_exclude_cols
             )
             
-            if mismatched_field_names:
+            if mismatched_pairs:
+                logger.debug(f"Found {len(mismatched_pairs)} mismatched pairs for key {key}")
+                
+                # Extract just the AT column names for the main record
+                mismatched_field_names = [at_col for ccp_col, at_col in mismatched_pairs]
+                
                 combined = self._build_requirement_3_record(
                     ccp_row, at_row, mismatched_field_names
                 )
                 requirement_3_list.append(combined)
+                
+                # Also build detailed mismatch records with column mappings
+                detailed_records = self._build_detailed_mismatches_records(
+                    ccp_row, at_row, mismatched_pairs
+                )
+                logger.debug(f"Built {len(detailed_records)} detailed records for key {key}")
+                detailed_mismatches_list.extend(detailed_records)
         
         requirement_3 = pd.DataFrame(requirement_3_list)
+        # Ensure detailed_mismatches is always a DataFrame, even if empty
+        if detailed_mismatches_list:
+            detailed_mismatches = pd.DataFrame(detailed_mismatches_list)
+            logger.info(f"Created detailed_mismatches DataFrame from {len(detailed_mismatches_list)} records")
+        else:
+            # Create empty DataFrame with the expected columns
+            detailed_mismatches = pd.DataFrame(columns=['symbol', 'exchange', 'field_name', 'at_value', 'ccp_value'])
+            logger.info("Created empty detailed_mismatches DataFrame (no mismatches found)")
+        
         logger.info(f"Requirement 3 count: {len(requirement_3)}")
+        logger.info(f"Detailed mismatches count: {len(detailed_mismatches)}")
+        logger.info(f"Detailed mismatches columns: {list(detailed_mismatches.columns) if not detailed_mismatches.empty else 'empty'}")
         
         # Generate pivot summary for mismatch analysis
         pivot_summary = self._generate_pivot_summary(requirement_3)
         
-        return requirement_3, pivot_summary
+        return requirement_3, detailed_mismatches, pivot_summary
     
     def _find_mismatches(self, ccp_row, at_row, mapped_cols, at_exclude_cols):
         """
@@ -246,8 +273,11 @@ class RequirementsAnalyzer:
         1. Have AT equivalents (defined in mappings)
         2. Actually exist in both rows
         3. Are not in the exclude list
+        
+        Returns:
+            List of tuples: [(ccp_col, at_col), ...] for mismatched column pairs
         """
-        mismatched_field_names = []
+        mismatched_pairs = []
         
         # Determine columns to compare
         if mapped_cols:
@@ -283,9 +313,9 @@ class RequirementsAnalyzer:
             
             # Compare values
             if not self._values_match(ccp_val, at_val):
-                mismatched_field_names.append(at_col)
+                mismatched_pairs.append((ccp_col, at_col))
         
-        return mismatched_field_names
+        return mismatched_pairs
     
     def _extract_identifier(self, row, col_names):
         """
@@ -443,6 +473,94 @@ class RequirementsAnalyzer:
         combined['action'] = "UPDATE AT to match CCP and SETUP Market Exception rule in CCP"
         
         return combined
+    
+    def _build_detailed_mismatches_records(self, ccp_row, at_row, mismatched_pairs):
+        """
+        Build detailed mismatch records for each mismatched field
+        
+        Creates one record per mismatched field showing symbol, exchange, field name, AT value, and CCP value
+        
+        Args:
+            ccp_row: CCP data row (pandas Series)
+            at_row: AT data row (pandas Series)
+            mismatched_pairs: List of tuples (ccp_col, at_col) that don't match
+            
+        Returns:
+            List of dicts with keys: symbol, exchange, field_name, at_value, ccp_value
+        """
+        records = []
+        
+        # Try to get symbol from at_row - try multiple possible column names
+        symbol = ''
+        for col_name in [self.at_symbol_col, 'symbol', 'Symbol']:
+            if col_name in at_row.index:
+                val = at_row[col_name]
+                if pd.notna(val):
+                    symbol = str(val)
+                    break
+        
+        # Try to get exchange from both rows - try multiple possible column names
+        exchange = ''
+        for col_name in ['exchange', 'Exchange', 'EXCHANGE']:
+            if col_name in at_row.index:
+                val = at_row[col_name]
+                if pd.notna(val):
+                    exchange = str(val)
+                    break
+        
+        # If not found in at_row, try ccp_row
+        if not exchange:
+            for col_name in ['exchange', 'Exchange', 'EXCHANGE']:
+                if col_name in ccp_row.index:
+                    val = ccp_row[col_name]
+                    if pd.notna(val):
+                        exchange = str(val)
+                        break
+        
+        # Build a record for each mismatched field
+        for ccp_col, at_col in mismatched_pairs:
+            try:
+                # Get values from both rows using bracket notation (pandas Series)
+                at_value = ''
+                ccp_value = ''
+                
+                # Try to get AT value
+                try:
+                    if at_col in at_row.index:
+                        at_value = at_row[at_col]
+                        if pd.isna(at_value):
+                            at_value = ''
+                        else:
+                            at_value = str(at_value)
+                except (KeyError, TypeError):
+                    at_value = ''
+                
+                # Try to get CCP value
+                try:
+                    if ccp_col in ccp_row.index:
+                        ccp_value = ccp_row[ccp_col]
+                        if pd.isna(ccp_value):
+                            ccp_value = ''
+                        else:
+                            ccp_value = str(ccp_value)
+                except (KeyError, TypeError):
+                    ccp_value = ''
+                
+                # Create a record for this mismatch
+                record = {
+                    'symbol': symbol,
+                    'exchange': exchange,
+                    'field_name': at_col,  # Use AT column name as field name
+                    'at_value': at_value,
+                    'ccp_value': ccp_value
+                }
+                records.append(record)
+                logger.debug(f"Added detailed mismatch record: {record}")
+            except Exception as e:
+                logger.error(f"Error building detailed mismatch record for {at_col}: {str(e)}")
+                continue
+        
+        return records
     
     def _generate_pivot_summary(self, requirement_3_df):
         """
